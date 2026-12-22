@@ -1,0 +1,276 @@
+import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
+import * as L from "./lib.js";
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n).toLocaleString("en-IN");
+const pos = (p) => (p == null ? "–" : p.toFixed(1));
+
+// Element builder. Text always goes in as text, never as HTML.
+function h(tag, props = {}, ...kids) {
+  const e = tag === "svg" || h.svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  e.append(...kids.flat().filter((x) => x != null && x !== false));
+  return e;
+}
+const s = (tag, props, ...kids) => { h.svg = true; try { return h(tag, props, ...kids); } finally { h.svg = false; } };
+
+let store, sites = [], toastTimer;
+const toast = (m) => { $("toast").textContent = m; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($("toast").textContent = ""), 5000); };
+const guard = (fn) => async (ev) => {
+  ev?.preventDefault?.();
+  const b = ev?.submitter || (ev?.currentTarget?.tagName === "BUTTON" ? ev.currentTarget : null);
+  if (b) b.disabled = true;
+  try { await fn(ev); } catch (e) { toast(e.message); } finally { if (b) b.disabled = false; }
+};
+const btn = (text, fn, cls = "") => h("button", { type: "button", class: "btn " + cls, onclick: guard(fn) }, text);
+const select = (opts, value, onchange, label) => h("select", { "aria-label": label, onchange: (e) => onchange(e.target.value) },
+  opts.map(([v, t]) => h("option", { value: v, selected: v === value }, t)));
+const field = (label, input) => h("label", {}, label, input);
+const stat = (label, value, sub) => h("div", {}, h("span", {}, label), h("b", {}, value), sub && h("span", {}, sub));
+const table = (cols, rows) => h("div", { class: "scroll" }, h("table", {},
+  h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.n ? "n" : null, scope: "col" }, c.t)))),
+  h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h("td", { class: cols[i].n ? "n" : null }, v ?? "–")))))));
+const callDelta = (now, prev) => {
+  const d = now - prev;
+  return d ? h("span", { class: d > 0 ? "up" : "down" }, `${d > 0 ? "▲" : "▼"} ${fmt(Math.abs(d))}`) : "0";
+};
+const STATUS = { up: "▲ Up", down: "▼ Down", steady: "Steady", new: "New", lost: "Lost", none: "Not found" };
+const total = (a, k) => a.reduce((t, x) => t + Number(x[k]), 0);
+
+function dialog(title, ...kids) {
+  $("dlg").replaceChildren(h("div", { class: "head" }, h("h2", {}, title), btn("Close", () => $("dlg").close())), ...kids);
+  $("dlg").showModal();
+}
+function download(name, rows) {
+  const a = h("a", { href: URL.createObjectURL(new Blob([L.toCsv(rows)], { type: "text/csv" })), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---- charts ----
+function showTip(ev, value, label) {
+  const t = $("tip"), r = ev.currentTarget.getBoundingClientRect();
+  (document.querySelector("dialog[open]") || document.body).append(t);
+  t.replaceChildren(h("b", {}, value), label); t.hidden = false;
+  const x = ev.clientX || r.x, y = ev.clientY || r.y;
+  t.style.left = Math.max(4, Math.min(x + 12, innerWidth - t.offsetWidth - 8)) + "px"; t.style.top = Math.max(4, y - 50) + "px";
+}
+const hideTip = () => ($("tip").hidden = true);
+function niceMax(v) { const p = 10 ** Math.floor(Math.log10(Math.max(v, 1))); return Math.max(4, [1, 2, 4, 8, 10].find((m) => m * p >= v) * p); }
+
+function callsChart(rows, from, to, width) {
+  const m = new Map(rows.map((r) => [r.date, Number(r.calls)]));
+  let days = L.daysBetween(from, to) + 1, step = days > 60 ? 7 : 1, bins = [];
+  for (let i = 0; i < days; i += step) {
+    const a = L.addDays(from, i), b = L.addDays(from, Math.min(i + step, days) - 1); let v = 0;
+    for (let d = a; d <= b; d = L.addDays(d, 1)) v += m.get(d) || 0;
+    bins.push({ v, label: a === b ? L.fmtDate(a) : `${L.fmtDate(a)} – ${L.fmtDate(b)}`, tick: L.fmtDate(a) });
+  }
+  const H = 220, l = 40, b = 24, t = 10, max = niceMax(Math.max(...bins.map((x) => x.v))), w = (width - l) / bins.length;
+  const y = (v) => t + (H - t - b) * (1 - v / max), bw = Math.min(24, w - 2), every = Math.ceil(bins.length / Math.max(2, Math.floor(width / 80)));
+  return s("svg", { viewBox: `0 0 ${width} ${H}`, role: "img", "aria-label": `Calls ${step === 7 ? "per week" : "per day"}` },
+    [0, max / 2, max].map((v) => [s("line", { x1: l, x2: width, y1: y(v), y2: y(v), stroke: v ? "var(--grid)" : "var(--axis)" }), s("text", { x: l - 8, y: y(v) + 4, "text-anchor": "end" }, fmt(v))]).flat(),
+    bins.map((x, i) => {
+      const cx = l + w * (i + 0.5), h0 = y(0) - y(x.v), r = Math.min(4, bw / 2, h0), x0 = cx - bw / 2;
+      const tip = (e) => showTip(e, `${fmt(x.v)} calls`, x.label);
+      return s("g", { tabindex: 0, "aria-label": `${x.label}: ${x.v} calls`, onpointermove: tip, onfocus: tip, onpointerleave: hideTip, onblur: hideTip },
+        s("rect", { x: l + w * i, y: t, width: w, height: H - t - b, fill: "transparent" }),
+        x.v > 0 && s("path", { fill: "var(--series)", d: `M${x0} ${y(0)}v${-(h0 - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h0 - r}z` }),
+        i % every === 0 && s("text", { x: cx, y: H - 6, "text-anchor": i ? "middle" : "start" }, x.tick));
+    }));
+}
+
+function rankChart(rows, width) {
+  const H = 260, l = 34, r = 44, b = 24, t = 12, from = rows[0].date, span = Math.max(1, L.daysBetween(from, rows.at(-1).date));
+  const max = Math.max(10, Math.ceil(Math.max(...rows.map((x) => x.position)) / 10) * 10);
+  const X = (d) => l + (width - l - r) * L.daysBetween(from, d) / span, Y = (p) => t + (H - t - b) * (p - 1) / (max - 1);
+  let d = "", prev; // the line breaks where Google showed nothing for over 3 days
+  for (const x of rows) { d += `${prev && L.daysBetween(prev, x.date) <= 3 ? "L" : "M"}${X(x.date).toFixed(1)} ${Y(x.position).toFixed(1)}`; prev = x.date; }
+  const last = rows.at(-1), hair = s("line", { y1: t, y2: H - b, stroke: "var(--axis)", visibility: "hidden" });
+  const dot = s("circle", { r: 4, fill: "var(--series)", stroke: "var(--surface)", "stroke-width": 2, cx: X(last.date), cy: Y(last.position) });
+  const svg = s("svg", { viewBox: `0 0 ${width} ${H}`, role: "img", "aria-label": `Position from ${from} to ${last.date}, latest ${pos(last.position)}` },
+    [1, max / 2, max].map((v) => [s("line", { x1: l, x2: width - r, y1: Y(v), y2: Y(v), stroke: "var(--grid)" }), s("text", { x: l - 8, y: Y(v) + 4, "text-anchor": "end" }, v)]).flat(),
+    s("text", { x: l, y: H - 6 }, L.fmtDate(from)), s("text", { x: width - r, y: H - 6, "text-anchor": "end" }, L.fmtDate(last.date)),
+    hair, s("path", { d, fill: "none", stroke: "var(--series)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }), dot,
+    s("text", { x: X(last.date) + 9, y: Y(last.position) + 4, style: "fill:var(--ink);font-weight:600" }, pos(last.position)));
+  svg.addEventListener("pointermove", (e) => {
+    const box = svg.getBoundingClientRect(), x = (e.clientX - box.x) * width / box.width;
+    const n = rows.reduce((a, c) => (Math.abs(X(c.date) - x) < Math.abs(X(a.date) - x) ? c : a));
+    for (const a of ["x1", "x2"]) hair.setAttribute(a, X(n.date));
+    hair.setAttribute("visibility", "visible"); dot.setAttribute("cx", X(n.date)); dot.setAttribute("cy", Y(n.position));
+    showTip(e, `Position ${pos(n.position)}`, `${L.fmtDate(n.date)} · ${fmt(n.clicks)} clicks · ${fmt(n.impressions)} impressions`);
+  });
+  svg.addEventListener("pointerleave", () => { hideTip(); hair.setAttribute("visibility", "hidden"); dot.setAttribute("cx", X(last.date)); dot.setAttribute("cy", Y(last.position)); });
+  return svg;
+}
+const chartWidth = () => Math.max(300, Math.min(1132, innerWidth - 48) - 38);
+
+// ---- pages ----
+const PERIODS = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["90", "Last 90 days"]];
+const RANGES = [["7", "Last 7 days"], ["28", "Last 28 days"], ["90", "Last 90 days"]];
+const state = { range: "28", period: "month", filter: "all", search: "", callSite: "" };
+const set = (k) => (v) => { state[k] = v; render(); };
+const siteName = (id) => sites.find((x) => x.id === id)?.name ?? "–";
+
+async function overview() {
+  const t = L.today(), wk = L.callPeriod("week", t), mo = L.callPeriod("month", t);
+  const [rank, week, month] = await Promise.all([store.rankOverview(28), store.callsBySite(wk), store.callsBySite(mo)]);
+  if (!sites.length) return [h("div", { class: "empty" }, h("p", {}, "No sites yet. Add your first site to start tracking."), btn("Add site", () => siteForm(), "main"))];
+  const by = (a) => new Map(a.map((x) => [x.site_id, x])), R = by(rank), W = by(week), Mo = by(month);
+  return [
+    h("div", { class: "head" }, h("h1", {}, "All sites"), btn("Add site", () => siteForm(), "main")),
+    h("div", { class: "stats" },
+      stat("Keywords moved up", fmt(total(rank, "up")), `of ${fmt(total(rank, "keywords"))} tracked`), stat("Keywords moved down", fmt(total(rank, "down"))),
+      stat("In top 10", fmt(total(rank, "top10"))),
+      stat("Calls this week", fmt(total(week, "calls")), `${fmt(total(week, "prev_calls"))} ${wk.vs}`),
+      stat("Calls this month", fmt(total(month, "calls")), `${fmt(total(month, "prev_calls"))} ${mo.vs}`)),
+    h("section", { class: "card" }, table(
+      [{ t: "Site" }, { t: "Keywords", n: 1 }, { t: "Top 3", n: 1 }, { t: "Top 10", n: 1 }, { t: "Up", n: 1 }, { t: "Down", n: 1 }, { t: "Clicks", n: 1 }, { t: "Calls this week", n: 1 }, { t: "Calls this month", n: 1 }, { t: "Google data to", n: 1 }],
+      sites.map((x) => { const r = R.get(x.id), n = (v) => fmt(v); return [
+        h("div", {}, h("a", { href: "#/site/" + x.id, class: "link" }, x.name), h("div", { class: "muted" }, x.last_sync_error ? "⚠ Sync failed, open site" : x.domain)),
+        n(r.keywords), n(r.top3), n(r.top10), n(r.up), n(r.down), n(r.clicks), n(W.get(x.id).calls), n(Mo.get(x.id).calls), L.fmtDate(r.data_to)]; })),
+      h("p", { class: "muted" }, "Rankings: last 28 days of Search Console data against the 28 days before. Search Console runs 2–3 days behind."))];
+}
+
+async function sitePage(id) {
+  const site = sites.find((x) => x.id === id);
+  if (!site) return [h("p", { class: "empty" }, "This site was not found.")];
+  const p = L.callPeriod(state.period, L.today());
+  const [ks, daily, bySite] = await Promise.all([store.keywordReport(id, +state.range), store.callsDaily(p.from, p.to, id), store.callsBySite(p)]);
+  const calls = bySite.find((x) => x.site_id === id), count = (f) => fmt(ks.filter(f).length);
+  const body = h("div");
+  const draw = () => {
+    const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && k.keyword.includes(state.search.toLowerCase()));
+    body.replaceChildren(list.length ? table(
+      [{ t: "Keyword" }, { t: "Position", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }, { t: "Status" }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
+      list.map((k) => { const d = k.position_now != null && k.position_prev != null ? Math.round((k.position_prev - k.position_now) * 10) / 10 + 0 : null; const c = k.status === "up" ? "up" : k.status === "down" || k.status === "lost" ? "down" : null;
+        return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k)) }, k.keyword), pos(k.position_now), pos(k.position_prev),
+          d == null ? "–" : h("span", { class: c }, (d > 0 ? "+" : "") + d.toFixed(1)), h("span", { class: c }, STATUS[k.status]), fmt(k.clicks), fmt(k.impressions)]; }))
+      : h("p", { class: "empty" }, ks.length ? "No keyword matches this filter." : "No keywords yet. Use “Add keywords” above."));
+  };
+  draw();
+  const label = RANGES.find((r) => r[0] === state.range)[1], pl = PERIODS.find((r) => r[0] === state.period)[1];
+  return [
+    h("div", { class: "head" }, h("div", {}, h("h1", {}, site.name), h("span", { class: "muted" }, `${site.domain} · Google data to ${L.fmtDate(ks[0]?.data_to)}`)),
+      h("div", { class: "row noprint" },
+        btn("Sync now", async () => { toast("Syncing…"); try { toast(`Done: ${fmt(await store.sync(id, site.last_sync_at ? 14 : 180))} rows`); } finally { if (!store.demo) await reload(); } }, "main"),
+        btn("Add keywords", () => keywordForm(site)), btn("Edit site", () => siteForm(site)),
+        btn("Export CSV", () => download(`${site.domain}-rankings.csv`, [["Keyword", "Position", "Before", "Status", "Clicks", "Impressions"],
+          ...ks.map((k) => [k.keyword, k.position_now?.toFixed(1), k.position_prev?.toFixed(1), STATUS[k.status].replace(/^\W+/, ""), Number(k.clicks), Number(k.impressions)])])),
+        btn("Print / PDF", () => print()))),
+    site.last_sync_error && h("p", { class: "card down" }, "Last sync failed: " + site.last_sync_error),
+    h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up")), stat("Moved down", count((k) => k.status === "down")),
+      stat("In top 10", count((k) => k.position_now != null && k.position_now <= 10), `of ${fmt(ks.length)} keywords`), stat("Clicks", fmt(total(ks, "clicks")), label),
+      stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`)),
+    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Keyword rankings, ${label.toLowerCase()}`), h("div", { class: "row noprint" },
+      select(RANGES, state.range, set("range"), "Ranking period"),
+      select([["all", "All statuses"], ...Object.entries(STATUS)], state.filter, (v) => { state.filter = v; draw(); }, "Status"),
+      h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), body),
+    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${pl.toLowerCase()}`), h("div", { class: "row noprint" }, select(PERIODS, state.period, set("period"), "Call period"), btn("Add calls", () => callForm(id)))),
+      callsChart(daily, p.from, p.to, chartWidth()))];
+}
+
+async function keywordDialog(k) {
+  const rows = await store.history(k.id, L.addDays(L.today(), -180));
+  dialog(k.keyword,
+    h("p", { class: "muted" }, "Daily average position, last 180 days. Higher on the chart is better."),
+    rows.length ? rankChart(rows, Math.min(674, innerWidth - 70)) : h("p", { class: "empty" }, "Google has not shown this site for this keyword yet."),
+    rows.length > 0 && h("details", {}, h("summary", {}, "Show as table"), h("div", { style: "max-height:260px;overflow:auto" }, table([{ t: "Date" }, { t: "Position", n: 1 }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
+      [...rows].reverse().map((r) => [r.date, pos(r.position), fmt(r.clicks), fmt(r.impressions)])))),
+    h("p", {}, btn("Stop tracking this keyword", async () => { if (!confirm(`Delete "${k.keyword}" and its ranking history?`)) return; await store.deleteKeyword(k.id); $("dlg").close(); await reload(); }, "danger")));
+}
+
+async function callsPage() {
+  const p = L.callPeriod(state.period, L.today()), one = state.callSite || undefined;
+  const [daily, by, entries] = await Promise.all([store.callsDaily(p.from, p.to, one), store.callsBySite(p), store.callEntries(p.from, p.to, one)]);
+  const rows = by.filter((x) => !one || x.site_id === one).sort((a, b) => b.calls - a.calls), pl = PERIODS.find((r) => r[0] === state.period)[1];
+  return [
+    h("div", { class: "head" }, h("h1", {}, "Calls"), h("div", { class: "row noprint" }, btn("Add calls", () => callForm(one), "main"), btn("Import list", () => callImport()),
+      btn("Export CSV", () => download(`calls-${p.from}-to-${p.to}.csv`, [["Site", "Calls", "Before"], ...rows.map((r) => [siteName(r.site_id), Number(r.calls), Number(r.prev_calls)])])), btn("Print / PDF", () => print()))),
+    h("div", { class: "row noprint", style: "margin-bottom:20px" }, select(PERIODS, state.period, set("period"), "Call period"), select([["", "All sites"], ...sites.map((x) => [x.id, x.name])], state.callSite, set("callSite"), "Site")),
+    h("div", { class: "stats" }, stat(pl, fmt(total(rows, "calls")), `${L.fmtDate(p.from)} – ${L.fmtDate(p.to)}`), stat("Compared with", fmt(total(rows, "prev_calls")), p.vs)),
+    h("section", { class: "card" }, h("h2", {}, state.period === "90" ? "Calls per week" : "Calls per day"), callsChart(daily, p.from, p.to, chartWidth())),
+    h("section", { class: "card" }, h("h2", {}, "By site"), table([{ t: "Site" }, { t: "Calls", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }], rows.map((r) => [siteName(r.site_id), fmt(r.calls), fmt(r.prev_calls), callDelta(r.calls, r.prev_calls)]))),
+    h("section", { class: "card noprint" }, h("h2", {}, "Entries"), entries.length ? table([{ t: "Date" }, { t: "Site" }, { t: "Source" }, { t: "Calls", n: 1 }, { t: "Note" }, { t: "" }],
+      entries.map((c) => [c.call_date, siteName(c.site_id), c.source, fmt(c.count), c.note || "", btn("Delete", async () => { if (confirm(`Delete this entry of ${c.count} calls?`)) { await store.deleteCall(c.id); await render(); } }, "danger")])) : h("p", { class: "empty" }, "No calls entered for this period."),
+      entries.length === 100 && h("p", { class: "muted" }, "Showing the latest 100 entries."))];
+}
+
+// ---- forms ----
+function siteForm(site) {
+  const f = (name, props = {}) => h("input", { name, value: site?.[name] ?? "", ...props });
+  dialog(site ? "Edit site" : "Add site", h("form", { onsubmit: guard(async (e) => {
+    const v = Object.fromEntries(new FormData(e.target)), domain = L.cleanDomain(v.domain);
+    const saved = await store.saveSite({ ...(site && { id: site.id }), name: v.name.trim(), domain, gsc_property: v.gsc_property.trim() || null, country: v.country.trim().toLowerCase() || null });
+    $("dlg").close(); await reload(); if (!site) location.hash = "#/site/" + saved.id;
+  }) },
+    field("Name", f("name", { required: true })), field("Domain", f("domain", { required: true, placeholder: "example.com" })),
+    field("Search Console property", f("gsc_property", { placeholder: "sc-domain:example.com  or  https://example.com/" })),
+    field("Country code (empty = all countries)", f("country", { placeholder: "ind", pattern: "[A-Za-z]{3}", maxlength: 3 })),
+    h("div", { class: "row" }, h("button", { class: "btn main" }, "Save site"), site && btn("Delete site", async () => {
+      if (!confirm(`Delete ${site.name} with all its keywords, rankings and calls? This cannot be undone.`)) return;
+      await store.deleteSite(site.id); $("dlg").close(); location.hash = "#/"; await reload(); }, "danger"))));
+}
+const filePick = (target) => h("input", { type: "file", accept: ".csv,.txt", "aria-label": "Choose file", onchange: async (e) => { if (e.target.files[0]) target.value = await e.target.files[0].text(); } });
+function keywordForm(site) {
+  const ta = h("textarea", { required: true, "aria-label": "Keywords" });
+  dialog("Add keywords to " + site.name, h("form", { onsubmit: guard(async () => {
+    const n = await store.addKeywords(site.id, L.cleanKeywords(ta.value)); $("dlg").close(); toast(`${n} new keywords added`); await reload(); }) },
+    h("p", { class: "muted" }, "One keyword per line. You can paste a column from Excel. Keywords already added are skipped."), ta, filePick(ta), h("div", {}, h("button", { class: "btn main" }, "Add keywords"))));
+}
+function callForm(siteId) {
+  dialog("Add calls", h("form", { onsubmit: guard(async (e) => {
+    const v = Object.fromEntries(new FormData(e.target));
+    await store.saveCalls([{ site_id: v.site_id, call_date: v.call_date, source: v.source, count: +v.count, note: v.note.trim() || null }]); $("dlg").close(); toast("Calls saved"); await render(); }) },
+    h("div", { class: "fields" },
+      field("Site", h("select", { name: "site_id", required: true }, sites.map((x) => h("option", { value: x.id, selected: x.id === siteId }, x.name)))),
+      field("Date", h("input", { type: "date", name: "call_date", required: true, value: L.today(), max: L.today() })),
+      field("Source", h("select", { name: "source" }, ["Phone", "WhatsApp", "Google Business", "Website form"].map((x) => h("option", {}, x)))),
+      field("Calls that day", h("input", { type: "number", name: "count", min: 0, step: 1, required: true }))),
+    field("Note (optional)", h("input", { name: "note" })),
+    h("p", { class: "muted" }, "Enter the day’s total. Saving the same site, date and source again replaces the old number."), h("div", {}, h("button", { class: "btn main" }, "Save calls"))));
+}
+function callImport() {
+  const ta = h("textarea", { required: true, "aria-label": "Calls", placeholder: "example.com,2026-12-01,5,Phone" }), err = h("div", { class: "down" });
+  dialog("Import calls", h("form", { onsubmit: guard(async () => {
+    const { rows, errors } = L.parseCalls(ta.value, sites);
+    if (errors.length) return err.replaceChildren(h("p", {}, `Nothing imported. Fix ${errors.length} line(s):`), h("ul", {}, errors.slice(0, 8).map((x) => h("li", {}, x))));
+    if (!rows.length) return toast("No rows found");
+    await store.saveCalls(rows); $("dlg").close(); toast(`Saved: ${rows.length}`); await render(); }) },
+    h("p", { class: "muted" }, "Columns: site, date, calls, source. Dates as 2026-12-05 or 05/12/2026 (day first). Paste from Excel or choose a CSV. The same site, date and source replaces the old number."), ta, filePick(ta), err, h("div", {}, h("button", { class: "btn main" }, "Import calls"))));
+}
+function loginPage(notMember) {
+  $("nav").replaceChildren();
+  $("app").replaceChildren(h("section", { class: "card login" }, h("h1", {}, "Log in"), notMember
+    ? h("div", {}, h("p", {}, "This account is not on the members list. Add it in Supabase (setup guide, step 2)."), btn("Log out", async () => { await store.logout(); loginPage(); }))
+    : h("form", { onsubmit: guard(async (e) => { const v = Object.fromEntries(new FormData(e.target)); await store.login(v.email, v.password); await start(); }) },
+      field("Email", h("input", { type: "email", name: "email", required: true, autocomplete: "username" })), field("Password", h("input", { type: "password", name: "password", required: true, autocomplete: "current-password" })), h("button", { class: "btn main" }, "Log in"))));
+}
+
+let run = 0;
+async function render() {
+  const me = ++run, [, page, id] = location.hash.split("/");
+  const links = [["", "Overview", "#/"], ["calls", "Calls", "#/calls"]];
+  $("nav").replaceChildren(...links.map(([k, t, href]) => h("a", { href, "aria-current": (page || "") === k ? "page" : null }, t)),
+    ...(store.demo ? [] : [h("button", { class: "link", type: "button", style: "margin-left:auto", onclick: guard(async () => { await store.logout(); loginPage(); }) }, "Log out")]));
+  hideTip();
+  try {
+    const kids = await (page === "site" ? sitePage(id) : page === "calls" ? callsPage() : overview());
+    if (me === run) $("app").replaceChildren(...kids.filter(Boolean));
+  } catch (e) { if (me === run) $("app").replaceChildren(h("p", { class: "empty" }, "Could not load: " + e.message)); }
+}
+async function reload() { sites = await store.sites(); await render(); }
+async function start() {
+  if (!store.demo) { const st = await store.session(); if (st !== "ok") return loginPage(st === "notmember"); }
+  else $("banner").textContent = "Demo: all sites and numbers here are made up, and changes disappear on refresh.";
+  await reload();
+}
+
+store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js")).demoStore();
+addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
+let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });
+start().catch((e) => toast(e.message));
