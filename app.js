@@ -31,7 +31,10 @@ const btn = (text, fn, cls = "") => h("button", { type: "button", class: "btn " 
 const select = (opts, value, onchange, label) => h("select", { "aria-label": label, onchange: (e) => onchange(e.target.value) },
   opts.map(([v, t]) => h("option", { value: v, selected: v === value }, t)));
 const field = (label, input) => h("label", {}, label, input);
-const stat = (label, value, sub) => h("div", {}, h("span", {}, label), h("b", {}, value), sub && h("span", {}, sub));
+const ICONS = { up: "M4 17l6-6 4 4 6-8M14 7h6v6", down: "M4 7l6 6 4-4 6 8M14 17h6v-6", search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L20 20", click: "M6 4l12 7-5 1.5L10.500 18z",
+  call: "M6 4h3l1.500 4-2 1.500a11 11 0 0 0 5 5l1.500-2 4 1.500v3a2 2 0 0 1-2 2A15 15 0 0 1 4 6a2 2 0 0 1 2-2z" };
+const icon = (k) => s("svg", { viewBox: "0 0 24 24", class: "icon", "aria-hidden": "true" }, s("path", { d: ICONS[k], fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+const stat = (label, value, sub, tone = "", ic) => h("div", { class: "stat " + tone }, h("span", { class: "lab" }, ic && icon(ic), label), h("b", {}, value), h("span", {}, sub || ""));
 const table = (cols, rows) => h("div", { class: "scroll" }, h("table", {},
   h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.n ? "n" : null, scope: "col" }, c.t)))),
   h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h("td", { class: cols[i].n ? "n" : null }, v ?? "–")))))));
@@ -40,6 +43,11 @@ const callDelta = (now, prev) => {
   return d ? h("span", { class: d > 0 ? "up" : "down" }, `${d > 0 ? "▲" : "▼"} ${fmt(Math.abs(d))}`) : "0";
 };
 const STATUS = { up: "▲ Up", down: "▼ Down", steady: "Steady", new: "New", lost: "Lost", none: "Not found" };
+const statusPill = (st) => h("span", { class: "pill st-" + st }, STATUS[st]);
+// How many keywords sit on each Google page. Widths are shares of all tracked keywords.
+const shareBar = (parts) => h("div", { class: "bar", role: "img", "aria-label": parts.map((p) => `${p.name}: ${p.n}`).join(", ") },
+  parts.filter((p) => p.n > 0).map((p) => { const tip = (e) => showTip(e, `${fmt(p.n)} keywords`, p.name);
+    return h("i", { class: "g" + p.k, style: `flex:${p.n} 0 0`, onpointermove: tip, onpointerleave: hideTip }); }));
 const total = (a, k) => a.reduce((t, x) => t + Number(x[k]), 0);
 
 function dialog(title, ...kids) {
@@ -107,13 +115,14 @@ function rankChart(rows, width) {
   svg.addEventListener("pointerleave", () => { hideTip(); hair.setAttribute("visibility", "hidden"); dot.setAttribute("cx", X(last.date)); dot.setAttribute("cy", Y(last.position)); });
   return svg;
 }
-const chartWidth = () => Math.max(300, Math.min(1132, innerWidth - 48) - 38);
+const chartWidth = () => Math.max(300, Math.min(1192, innerWidth - 48) - 42);
 
 // ---- pages ----
 const PERIODS = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["90", "Last 90 days"]];
 // Google shows about ten results a page, so position 11.4 is page 2.
 const gPage = (p) => p == null ? 0 : Math.ceil(p / 10);
-const PAGES = [["all", "All Google pages"], ["1", "Page 1"], ["2", "Page 2"], ["3", "Page 3"], ["4", "Page 4 or lower"], ["0", "Not found"]];
+const PAGES = [["1", "Page 1"], ["2", "Page 2"], ["3", "Page 3"], ["4", "Page 4 or lower"], ["0", "Not found"]];
+const pageKey = (k) => String(Math.min(gPage(k.position_now), 4));
 const RANGES = [["7", "Last 7 days"], ["28", "Last 28 days"], ["90", "Last 90 days"]];
 const state = { range: "28", period: "month", filter: "all", gpage: "all", search: "", callSite: "" };
 const set = (k) => (v) => { state[k] = v; render(); };
@@ -127,15 +136,15 @@ async function overview() {
   return [
     h("div", { class: "head" }, h("h1", {}, "All sites"), btn("Add site", () => siteForm(), "main")),
     h("div", { class: "stats" },
-      stat("Keywords moved up", fmt(total(rank, "up")), `of ${fmt(total(rank, "keywords"))} tracked`), stat("Keywords moved down", fmt(total(rank, "down"))),
-      stat("In top 10", fmt(total(rank, "top10"))),
-      stat("Calls this week", fmt(total(week, "calls")), `${fmt(total(week, "prev_calls"))} ${wk.vs}`),
-      stat("Calls this month", fmt(total(month, "calls")), `${fmt(total(month, "prev_calls"))} ${mo.vs}`)),
-    h("section", { class: "card" }, table(
-      [{ t: "Site" }, { t: "Keywords", n: 1 }, { t: "Top 3", n: 1 }, { t: "Top 10", n: 1 }, { t: "Up", n: 1 }, { t: "Down", n: 1 }, { t: "Clicks", n: 1 }, { t: "Calls this week", n: 1 }, { t: "Calls this month", n: 1 }, { t: "Google data to", n: 1 }],
-      sites.map((x) => { const r = R.get(x.id), n = (v) => fmt(v); return [
-        h("div", {}, h("a", { href: "#/site/" + x.id, class: "link" }, x.name), h("div", { class: "muted" }, x.last_sync_error ? "⚠ Sync failed, open site" : x.domain)),
-        n(r.keywords), n(r.top3), n(r.top10), n(r.up), n(r.down), n(r.clicks), n(W.get(x.id).calls), n(Mo.get(x.id).calls), L.fmtDate(r.data_to)]; })),
+      stat("Keywords moved up", fmt(total(rank, "up")), "vs 28 days before", "good", "up"), stat("Keywords moved down", fmt(total(rank, "down")), "vs 28 days before", "bad", "down"),
+      stat("On Google page 1", fmt(total(rank, "top10")), `of ${fmt(total(rank, "keywords"))} tracked`, "blue", "search"),
+      stat("Calls this week", fmt(total(week, "calls")), `${fmt(total(week, "prev_calls"))} ${wk.vs}`, "call", "call"),
+      stat("Calls this month", fmt(total(month, "calls")), `${fmt(total(month, "prev_calls"))} ${mo.vs}`, "call", "call")),
+    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Where your keywords rank"), h("div", { class: "key" }, [["1", "Google page 1"], ["3", "Page 2 or lower"], ["0", "Not found"]].map(([k, t]) => h("span", {}, h("i", { class: "g" + k }), t)))), table(
+      [{ t: "Site" }, { t: "Google pages" }, { t: "Keywords", n: 1 }, { t: "Top 3", n: 1 }, { t: "Page 1", n: 1 }, { t: "Up", n: 1 }, { t: "Down", n: 1 }, { t: "Clicks", n: 1 }, { t: "Calls this week", n: 1 }, { t: "Calls this month", n: 1 }, { t: "Google data to", n: 1 }],
+      sites.map((x) => { const r = R.get(x.id), n = (v) => Number(v) ? fmt(v) : h("span", { class: "zero" }, "0"), mv = (v, c, a) => Number(v) ? h("span", { class: "pill st-" + c }, a + " " + fmt(v)) : n(0); return [
+        h("div", {}, h("a", { href: "#/site/" + x.id, class: "site" }, x.name), h("div", { class: "muted" }, x.last_sync_error ? "⚠ Sync failed, open site" : x.domain)),
+        shareBar([{ k: 1, name: "Google page 1", n: Number(r.top10) }, { k: 3, name: "Page 2 or lower", n: r.found - r.top10 }, { k: 0, name: "Not found", n: r.keywords - r.found }]), n(r.keywords), n(r.top3), n(r.top10), mv(r.up, "up", "▲"), mv(r.down, "down", "▼"), n(r.clicks), n(W.get(x.id).calls), n(Mo.get(x.id).calls), L.fmtDate(r.data_to)]; })),
       h("p", { class: "muted" }, "Rankings: last 28 days of Search Console data against the 28 days before. Search Console runs 2–3 days behind."))];
 }
 
@@ -145,14 +154,18 @@ async function sitePage(id) {
   const p = L.callPeriod(state.period, L.today());
   const [ks, daily, bySite] = await Promise.all([store.keywordReport(id, +state.range), store.callsDaily(p.from, p.to, id), store.callsBySite(p)]);
   const calls = bySite.find((x) => x.site_id === id), count = (f) => fmt(ks.filter(f).length);
-  const body = h("div");
+  const body = h("div"), pages = h("div", { class: "pages" });
   const draw = () => {
-    const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && (state.gpage === "all" || String(Math.min(gPage(k.position_now), 4)) === state.gpage) && k.keyword.includes(state.search.toLowerCase()));
+    const parts = PAGES.map(([k, name]) => ({ k, name, n: ks.filter((x) => pageKey(x) === k).length }));
+    pages.replaceChildren(shareBar(parts), h("div", { class: "row noprint" }, [{ k: "all", name: "All", n: ks.length }, ...parts].map((p) =>
+      h("button", { type: "button", class: "chip", "aria-pressed": String(state.gpage === p.k), onclick: () => { state.gpage = p.k; draw(); pages.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); } },
+        p.k !== "all" && h("i", { class: "g" + p.k }), p.name, h("b", {}, fmt(p.n))))));
+    const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && (state.gpage === "all" || pageKey(k) === state.gpage) && k.keyword.includes(state.search.toLowerCase()));
     body.replaceChildren(list.length ? table(
       [{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }, { t: "Status" }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
       list.map((k) => { const d = k.position_now != null && k.position_prev != null ? Math.round((k.position_prev - k.position_now) * 10) / 10 + 0 : null; const c = k.status === "up" ? "up" : k.status === "down" || k.status === "lost" ? "down" : null;
-        return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k)) }, k.keyword), k.position_now == null ? "–" : "Page " + gPage(k.position_now), pos(k.position_now), pos(k.position_prev),
-          d == null ? "–" : h("span", { class: c }, (d > 0 ? "+" : "") + d.toFixed(1)), h("span", { class: c }, STATUS[k.status]), fmt(k.clicks), fmt(k.impressions)]; }))
+        return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k)) }, k.keyword), k.position_now == null ? "–" : h("span", { class: "pill p" + pageKey(k) }, "Page " + gPage(k.position_now)), h("b", {}, pos(k.position_now)), pos(k.position_prev),
+          d == null ? "–" : h("span", { class: c }, (d > 0 ? "+" : "") + d.toFixed(1)), statusPill(k.status), fmt(k.clicks), fmt(k.impressions)]; }))
       : h("p", { class: "empty" }, ks.length ? "No keyword matches this filter." : "No keywords yet. Use “Add keywords” above."));
   };
   draw();
@@ -166,14 +179,13 @@ async function sitePage(id) {
           ...ks.map((k) => [k.keyword, gPage(k.position_now) || "Not found", k.position_now?.toFixed(1), k.position_prev?.toFixed(1), STATUS[k.status].replace(/^\W+/, ""), Number(k.clicks), Number(k.impressions)])])),
         btn("Print / PDF", () => print()))),
     site.last_sync_error && h("p", { class: "card down" }, "Last sync failed: " + site.last_sync_error),
-    h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up")), stat("Moved down", count((k) => k.status === "down")),
-      stat("On Google page 1", count((k) => gPage(k.position_now) === 1), `of ${fmt(ks.length)} keywords`), stat("Clicks", fmt(total(ks, "clicks")), label),
-      stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`)),
+    h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up"), "vs the period before", "good", "up"), stat("Moved down", count((k) => k.status === "down"), "vs the period before", "bad", "down"),
+      stat("On Google page 1", count((k) => gPage(k.position_now) === 1), `of ${fmt(ks.length)} keywords`, "blue", "search"), stat("Clicks", fmt(total(ks, "clicks")), label, "blue", "click"),
+      stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`, "call", "call")),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Keyword rankings, ${label.toLowerCase()}`), h("div", { class: "row noprint" },
       select(RANGES, state.range, set("range"), "Ranking period"),
-      select(PAGES, state.gpage, (v) => { state.gpage = v; draw(); }, "Google page"),
       select([["all", "All statuses"], ...Object.entries(STATUS)], state.filter, (v) => { state.filter = v; draw(); }, "Status"),
-      h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), body),
+      h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), pages, body),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${pl.toLowerCase()}`), h("div", { class: "row noprint" }, select(PERIODS, state.period, set("period"), "Call period"), btn("Add calls", () => callForm(id)))),
       callsChart(daily, p.from, p.to, chartWidth()))];
 }
@@ -196,7 +208,7 @@ async function callsPage() {
     h("div", { class: "head" }, h("h1", {}, "Calls"), h("div", { class: "row noprint" }, btn("Add calls", () => callForm(one), "main"), btn("Import list", () => callImport()),
       btn("Export CSV", () => download(`calls-${p.from}-to-${p.to}.csv`, [["Site", "Calls", "Before"], ...rows.map((r) => [siteName(r.site_id), Number(r.calls), Number(r.prev_calls)])])), btn("Print / PDF", () => print()))),
     h("div", { class: "row noprint", style: "margin-bottom:20px" }, select(PERIODS, state.period, set("period"), "Call period"), select([["", "All sites"], ...sites.map((x) => [x.id, x.name])], state.callSite, set("callSite"), "Site")),
-    h("div", { class: "stats" }, stat(pl, fmt(total(rows, "calls")), `${L.fmtDate(p.from)} – ${L.fmtDate(p.to)}`), stat("Compared with", fmt(total(rows, "prev_calls")), p.vs)),
+    h("div", { class: "stats" }, stat(pl, fmt(total(rows, "calls")), `${L.fmtDate(p.from)} – ${L.fmtDate(p.to)}`, "call", "call"), stat("Compared with", fmt(total(rows, "prev_calls")), p.vs)),
     h("section", { class: "card" }, h("h2", {}, state.period === "90" ? "Calls per week" : "Calls per day"), callsChart(daily, p.from, p.to, chartWidth())),
     h("section", { class: "card" }, h("h2", {}, "By site"), table([{ t: "Site" }, { t: "Calls", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }], rows.map((r) => [siteName(r.site_id), fmt(r.calls), fmt(r.prev_calls), callDelta(r.calls, r.prev_calls)]))),
     h("section", { class: "card noprint" }, h("h2", {}, "Entries"), entries.length ? table([{ t: "Date" }, { t: "Site" }, { t: "Source" }, { t: "Calls", n: 1 }, { t: "Note" }, { t: "" }],
