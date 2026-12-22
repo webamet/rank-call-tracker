@@ -247,8 +247,26 @@ function loginPage(notMember) {
   $("nav").replaceChildren();
   $("app").replaceChildren(h("section", { class: "card login" }, h("h1", {}, "Log in"), notMember
     ? h("div", {}, h("p", {}, "This account is not on the members list. Add it in Supabase (setup guide, step 2)."), btn("Log out", async () => { await store.logout(); loginPage(); }))
-    : h("form", { onsubmit: guard(async (e) => { const v = Object.fromEntries(new FormData(e.target)); await store.login(v.email, v.password); await start(); }) },
-      field("Email", h("input", { type: "email", name: "email", required: true, autocomplete: "username" })), field("Password", h("input", { type: "password", name: "password", required: true, autocomplete: "current-password" })), h("button", { class: "btn main" }, "Log in"))));
+    : loginForm()));
+}
+function loginForm() {
+  const email = h("input", { type: "email", name: "email", required: true, autocomplete: "username" }), note = h("p", { role: "status" }, linkError);
+  linkError = "";
+  const send = h("button", { class: "btn main" }, "Email me a login link");
+  return h("div", {},
+    h("form", { onsubmit: guard(async () => {
+      send.disabled = true; note.textContent = "Sending…";
+      try { await store.emailLink(email.value.trim()); note.textContent = "Link sent. Open the newest email on this device and click the link in it."; }
+      catch (e) {
+        note.textContent = /rate limit|security purposes/i.test(e.message) ? "Too many emails were sent. Wait a while, then try again, or use your password."
+          : /signups not allowed/i.test(e.message) ? "No dashboard user has this email address." : "Could not send the link: " + e.message;
+      } finally { send.disabled = false; } }) },
+      field("Email", email), send, note),
+    h("details", {}, h("summary", {}, "Use a password instead"),
+      h("form", { onsubmit: guard(async (e) => {
+        if (!email.reportValidity()) return;
+        await store.login(email.value.trim(), new FormData(e.target).get("password")); await start(); }) },
+        field("Password", h("input", { type: "password", name: "password", required: true, autocomplete: "current-password" })), h("button", { class: "btn" }, "Log in"))));
 }
 
 let run = 0;
@@ -270,6 +288,9 @@ async function start() {
   await reload();
 }
 
+// An expired or already used login link comes back with the error in the address.
+let linkError = new URLSearchParams(location.hash.slice(1)).get("error_description") ? "That login link has expired or was already used. Send a new one." : "";
+if (linkError) history.replaceState(null, "", location.pathname);
 store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js")).demoStore();
 addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
 let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });

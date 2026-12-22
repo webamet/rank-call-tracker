@@ -11,6 +11,8 @@ export function supabaseStore(url, key) {
       return (await ok(sb.rpc("is_member"))) ? "ok" : "notmember";
     },
     login: (email, password) => ok(sb.auth.signInWithPassword({ email, password })),
+    // Emails a one-time login link. Never creates an account for an unknown address.
+    emailLink: (email) => ok(sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } })),
     logout: () => sb.auth.signOut(),
     sites: () => ok(sb.from("sites").select("*").order("name")),
     saveSite: ({ id, ...s }) => ok((id ? sb.from("sites").update(s).eq("id", id) : sb.from("sites").insert(s)).select().single()),
