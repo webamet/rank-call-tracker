@@ -111,8 +111,11 @@ const chartWidth = () => Math.max(300, Math.min(1132, innerWidth - 48) - 38);
 
 // ---- pages ----
 const PERIODS = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["90", "Last 90 days"]];
+// Google shows about ten results a page, so position 11.4 is page 2.
+const gPage = (p) => p == null ? 0 : Math.ceil(p / 10);
+const PAGES = [["all", "All Google pages"], ["1", "Page 1"], ["2", "Page 2"], ["3", "Page 3"], ["4", "Page 4 or lower"], ["0", "Not found"]];
 const RANGES = [["7", "Last 7 days"], ["28", "Last 28 days"], ["90", "Last 90 days"]];
-const state = { range: "28", period: "month", filter: "all", search: "", callSite: "" };
+const state = { range: "28", period: "month", filter: "all", gpage: "all", search: "", callSite: "" };
 const set = (k) => (v) => { state[k] = v; render(); };
 const siteName = (id) => sites.find((x) => x.id === id)?.name ?? "–";
 
@@ -144,11 +147,11 @@ async function sitePage(id) {
   const calls = bySite.find((x) => x.site_id === id), count = (f) => fmt(ks.filter(f).length);
   const body = h("div");
   const draw = () => {
-    const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && k.keyword.includes(state.search.toLowerCase()));
+    const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && (state.gpage === "all" || String(Math.min(gPage(k.position_now), 4)) === state.gpage) && k.keyword.includes(state.search.toLowerCase()));
     body.replaceChildren(list.length ? table(
-      [{ t: "Keyword" }, { t: "Position", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }, { t: "Status" }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
+      [{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }, { t: "Status" }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
       list.map((k) => { const d = k.position_now != null && k.position_prev != null ? Math.round((k.position_prev - k.position_now) * 10) / 10 + 0 : null; const c = k.status === "up" ? "up" : k.status === "down" || k.status === "lost" ? "down" : null;
-        return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k)) }, k.keyword), pos(k.position_now), pos(k.position_prev),
+        return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k)) }, k.keyword), k.position_now == null ? "–" : "Page " + gPage(k.position_now), pos(k.position_now), pos(k.position_prev),
           d == null ? "–" : h("span", { class: c }, (d > 0 ? "+" : "") + d.toFixed(1)), h("span", { class: c }, STATUS[k.status]), fmt(k.clicks), fmt(k.impressions)]; }))
       : h("p", { class: "empty" }, ks.length ? "No keyword matches this filter." : "No keywords yet. Use “Add keywords” above."));
   };
@@ -159,15 +162,16 @@ async function sitePage(id) {
       h("div", { class: "row noprint" },
         btn("Sync now", async () => { toast("Syncing…"); try { toast(`Done: ${fmt(await store.sync(id, site.last_sync_at ? 14 : 180))} rows`); } finally { if (!store.demo) await reload(); } }, "main"),
         btn("Add keywords", () => keywordForm(site)), btn("Edit site", () => siteForm(site)),
-        btn("Export CSV", () => download(`${site.domain}-rankings.csv`, [["Keyword", "Position", "Before", "Status", "Clicks", "Impressions"],
-          ...ks.map((k) => [k.keyword, k.position_now?.toFixed(1), k.position_prev?.toFixed(1), STATUS[k.status].replace(/^\W+/, ""), Number(k.clicks), Number(k.impressions)])])),
+        btn("Export CSV", () => download(`${site.domain}-rankings.csv`, [["Keyword", "Google page", "Position", "Before", "Status", "Clicks", "Impressions"],
+          ...ks.map((k) => [k.keyword, gPage(k.position_now) || "Not found", k.position_now?.toFixed(1), k.position_prev?.toFixed(1), STATUS[k.status].replace(/^\W+/, ""), Number(k.clicks), Number(k.impressions)])])),
         btn("Print / PDF", () => print()))),
     site.last_sync_error && h("p", { class: "card down" }, "Last sync failed: " + site.last_sync_error),
     h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up")), stat("Moved down", count((k) => k.status === "down")),
-      stat("In top 10", count((k) => k.position_now != null && k.position_now <= 10), `of ${fmt(ks.length)} keywords`), stat("Clicks", fmt(total(ks, "clicks")), label),
+      stat("On Google page 1", count((k) => gPage(k.position_now) === 1), `of ${fmt(ks.length)} keywords`), stat("Clicks", fmt(total(ks, "clicks")), label),
       stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`)),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Keyword rankings, ${label.toLowerCase()}`), h("div", { class: "row noprint" },
       select(RANGES, state.range, set("range"), "Ranking period"),
+      select(PAGES, state.gpage, (v) => { state.gpage = v; draw(); }, "Google page"),
       select([["all", "All statuses"], ...Object.entries(STATUS)], state.filter, (v) => { state.filter = v; draw(); }, "Status"),
       h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), body),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${pl.toLowerCase()}`), h("div", { class: "row noprint" }, select(PERIODS, state.period, set("period"), "Call period"), btn("Add calls", () => callForm(id)))),
@@ -177,7 +181,7 @@ async function sitePage(id) {
 async function keywordDialog(k) {
   const rows = await store.history(k.id, L.addDays(L.today(), -180));
   dialog(k.keyword,
-    h("p", { class: "muted" }, "Daily average position, last 180 days. Higher on the chart is better."),
+    h("p", { class: "muted" }, "Average position, last 180 days. Higher on the chart is better."),
     rows.length ? rankChart(rows, Math.min(674, innerWidth - 70)) : h("p", { class: "empty" }, "Google has not shown this site for this keyword yet."),
     rows.length > 0 && h("details", {}, h("summary", {}, "Show as table"), h("div", { style: "max-height:260px;overflow:auto" }, table([{ t: "Date" }, { t: "Position", n: 1 }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }],
       [...rows].reverse().map((r) => [r.date, pos(r.position), fmt(r.clicks), fmt(r.impressions)])))),
@@ -292,6 +296,6 @@ async function start() {
 let linkError = new URLSearchParams(location.hash.slice(1)).get("error_description") ? "That login link has expired or was already used. Send a new one." : "";
 if (linkError) history.replaceState(null, "", location.pathname);
 store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js")).demoStore();
-addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
+addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; state.gpage = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
 let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });
 start().catch((e) => toast(e.message));
