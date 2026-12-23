@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
-import * as L from "./lib.js?v=6";
+import * as L from "./lib.js?v=7";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n).toLocaleString("en-IN");
@@ -38,6 +38,11 @@ const stat = (label, value, sub, tone = "", ic) => h("div", { class: "stat " + t
 const table = (cols, rows) => h("div", { class: "scroll" }, h("table", {},
   h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.n ? "n" : null, scope: "col" }, c.t)))),
   h("tbody", {}, rows.map((r) => h("tr", {}, r.map((v, i) => h("td", { class: cols[i].n ? "n" : null }, v ?? "–")))))));
+const shortTable = (cols, rows, max = 10) => {
+  const box = h("div"), draw = (all) => box.replaceChildren(table(cols, all ? rows : rows.slice(0, max)),
+    ...(rows.length > max ? [h("p", { class: "more noprint" }, btn(all ? "Show fewer" : `Show all ${fmt(rows.length)}`, () => { draw(!all); if (all) box.closest(".card").scrollIntoView({ block: "start" }); }))] : []));
+  draw(false); return box;
+};
 const callDelta = (now, prev) => {
   const d = now - prev;
   return d ? h("span", { class: d > 0 ? "up" : "down" }, `${d > 0 ? "▲" : "▼"} ${fmt(Math.abs(d))}`) : "0";
@@ -147,7 +152,7 @@ const gPage = (p) => p == null ? 0 : Math.ceil(p / 10);
 const PAGES = [["1", "Page 1"], ["2", "Page 2"], ["3", "Page 3"], ["4", "Page 4 or lower"], ["0", "Not found"]];
 const pageKey = (k) => String(Math.min(gPage(k.position_now), 4));
 const RANGES = ["7", "20", "30", "90"].map((n) => [n, `Last ${n} days`]);
-const state = { site: (() => { try { return localStorage.getItem("site"); } catch { return null; } })(), range: "30", period: "month", filter: "all", gpage: "all", search: "", callSite: "" };
+const state = { site: (() => { try { return localStorage.getItem("site"); } catch { return null; } })(), range: "30", period: "month", filter: "all", gpage: null, search: "", callSite: "" };
 const set = (k) => (v) => { state[k] = v; render(); };
 const siteName = (id) => sites.find((x) => x.id === id)?.name ?? "–";
 
@@ -160,10 +165,11 @@ const menu = (label, ...items) => h("details", { class: "menu", onclick: (e) => 
 
 async function sitePage() {
   if (!sites.length) return noSites();
-  const site = current(), id = site.id, p = L.callPeriod(state.range, L.today());
+  const site = current(), id = site.id, p = L.callPeriod(state.period, L.today()), before = `vs previous ${state.range} days`;
   const [ks, daily, bySite, vols] = await Promise.all([store.keywordReport(id, +state.range), store.callsDaily(p.from, p.to, id), store.callsBySite(p), store.volumes(id)]);
   const V = new Map(vols.map((v) => [v.id, v]));
   const calls = bySite.find((x) => x.site_id === id), count = (f) => fmt(ks.filter(f).length);
+  if (state.gpage === null) state.gpage = ks.some((k) => pageKey(k) === "1") ? "1" : "all";
   const body = h("div"), pages = h("div", { class: "pages" });
   const draw = () => {
     const parts = PAGES.map(([k, name]) => ({ k, name, n: ks.filter((x) => pageKey(x) === k).length }));
@@ -171,7 +177,7 @@ async function sitePage() {
       h("button", { type: "button", class: "chip", "aria-pressed": String(state.gpage === p.k), onclick: () => { state.gpage = p.k; draw(); pages.querySelector("[aria-pressed=true]").focus({ preventScroll: true }); } },
         p.k !== "all" && h("i", { class: "g" + p.k }), p.name, h("b", {}, fmt(p.n))))));
     const list = ks.filter((k) => (state.filter === "all" || k.status === state.filter) && (state.gpage === "all" || pageKey(k) === state.gpage) && k.keyword.includes(state.search.toLowerCase()));
-    body.replaceChildren(list.length ? table(
+    body.replaceChildren(list.length ? shortTable(
       [{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Before", n: 1 }, { t: "Change", n: 1 }, { t: "Status" }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }, ...(V.size ? [{ t: "Searches a month", n: 1 }] : [])],
       list.map((k) => { const d = k.position_now != null && k.position_prev != null ? Math.round((k.position_prev - k.position_now) * 10) / 10 + 0 : null; const c = k.status === "up" ? "up" : k.status === "down" || k.status === "lost" ? "down" : null;
         return [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k, site)) }, k.keyword), k.position_now == null ? "–" : h("span", { class: "pill p" + pageKey(k) }, "Page " + gPage(k.position_now)), h("b", {}, pos(k.position_now)), pos(k.position_prev),
@@ -179,7 +185,7 @@ async function sitePage() {
       : h("p", { class: "empty" }, ks.length ? "No keyword matches this filter." : "No keywords yet. Use “Add keywords” above."));
   };
   draw();
-  const label = RANGES.find((r) => r[0] === state.range)[1];
+  const label = RANGES.find((r) => r[0] === state.range)[1], pl = PERIODS.find((r) => r[0] === state.period)[1];
   return [
     h("h1", { class: "only-print" }, site.name),
     h("div", { class: "head" }, h("div", { class: "row noprint" }, picker((v) => { location.hash = "#/site/" + v; }), h("label", { class: "pick" }, h("span", {}, "Period"), select(RANGES, state.range, set("range"), "Period"))),
@@ -191,35 +197,44 @@ async function sitePage() {
         btn("Print / PDF", () => print())))),
     h("p", { class: "muted under" }, `${site.domain} · Google data to ${L.fmtDate(ks[0]?.data_to)}`),
     site.last_sync_error && h("p", { class: "card down" }, "Last sync failed: " + site.last_sync_error),
-    h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up"), `vs ${p.vs}`, "good", "up"), stat("Moved down", count((k) => k.status === "down"), `vs ${p.vs}`, "bad", "down"),
+    h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up"), before, "good", "up"), stat("Moved down", count((k) => k.status === "down"), before, "bad", "down"),
       stat("On Google page 1", count((k) => gPage(k.position_now) === 1), `of ${fmt(ks.length)} keywords`, "blue", "search"), stat("Clicks", fmt(total(ks, "clicks")), label, "blue", "click"),
-      stat("Calls", fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`, "call", "call")),
+      stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`, "call", "call")),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Keyword rankings, ${label.toLowerCase()}`), h("div", { class: "row noprint" },
       select([["all", "All statuses"], ...Object.entries(STATUS)], state.filter, (v) => { state.filter = v; draw(); }, "Status"),
       h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), pages, body),
-    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${label.toLowerCase()}`), h("div", { class: "row noprint" }, btn("Add calls", () => callForm(id)))),
-      callsChart(daily, p.from, p.to, chartWidth()))];
+    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${pl.toLowerCase()}`), h("div", { class: "row noprint" }, select(PERIODS, state.period, set("period"), "Call period"), btn("Add calls", () => callForm(id)))),
+      callsChart(daily, p.from, p.to, chartWidth())),
+    goodKeywords(site)];
 }
 
 // Search Console shows nothing about other sites, so these open Google itself.
 const lookups = (keyword, site) => { const c = L.domainCountry(site.domain), q = encodeURIComponent(keyword), out = (t, href) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, t);
   return h("p", { class: "row noprint" }, out("See who ranks on Google", `https://www.google.com/search?q=${q}${c ? "&gl=" + c : ""}`), out("See demand on Google Trends", `https://trends.google.com/trends/explore?q=${q}${c ? "&geo=" + c.toUpperCase() : ""}`)); };
 
-async function ideasPage() {
-  if (!sites.length) return noSites();
-  const site = current(), [ks, vols] = await Promise.all([store.keywordReport(site.id, 90), store.volumes(site.id)]), V = new Map(vols.map((v) => [v.id, v]));
-  const near = ks.filter((k) => k.position_now > 3 && k.position_now <= 20).sort((a, b) => b.impressions - a.impressions).slice(0, 25);
-  const fresh = h("div", {}, h("p", { class: "empty" }, "Asking Search Console…")), link = (k, x) => h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(x, site)) }, k);
-  const add = (keyword) => btn("Track", async (e) => { const b = e.currentTarget; await store.addKeywords(site.id, [keyword]); b.replaceWith(h("span", { class: "pill st-up" }, "Added")); });
-  store.google({ action: "ideas", site_id: site.id }).then(({ ideas }) => fresh.replaceChildren(ideas.length ? table([{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }, { t: "" }],
-    ideas.map((x) => [x.keyword, h("span", { class: "pill p" + pageKey({ position_now: x.position }) }, "Page " + gPage(x.position)), h("b", {}, pos(x.position)), fmt(x.clicks), fmt(x.impressions), add(x.keyword)])) : h("p", { class: "empty" }, "Every search Google reported for this site is already tracked.")))
-    .catch((e) => fresh.replaceChildren(h("p", { class: "empty" }, "Could not load: " + e.message)));
-  return [
-    h("div", { class: "head" }, h("div", { class: "row" }, picker((v) => { choose(v); render(); })), btn("Add volume list", () => volumeForm(site), "main")),
-    h("section", { class: "card" }, h("h2", {}, "Close to the top"), h("p", { class: "muted" }, "Keywords you already hold at position 4 to 20, most seen first. Work on these first: they have the shortest way to go. Last 90 days."),
-      near.length ? table([{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Clicks", n: 1 }, { t: "Impressions", n: 1 }, { t: "Searches a month", n: 1 }, { t: "Ad competition" }],
-        near.map((k) => [link(k.keyword, k), h("span", { class: "pill p" + pageKey(k) }, "Page " + gPage(k.position_now)), h("b", {}, pos(k.position_now)), fmt(k.clicks), fmt(k.impressions), V.has(k.id) ? fmt(V.get(k.id).volume) : "–", V.get(k.id)?.competition || "–"])) : h("p", { class: "empty" }, "No keyword is at position 4 to 20 yet.")),
-    h("section", { class: "card" }, h("h2", {}, "People find you with these, but you do not track them"), h("p", { class: "muted" }, "Real searches from your Search Console, last 90 days, most seen first."), fresh)];
+function goodKeywords(site) {
+  const box = h("div"), note = h("p", { class: "muted" }), tabs = h("div", { class: "tabs noprint", role: "tablist" }), page = (p) => h("span", { class: "pill p" + pageKey({ position_now: p }) }, "Page " + gPage(p));
+  const wait = () => box.replaceChildren(h("p", { class: "empty" }, "Loading…"));
+  const kinds = {
+    near: { name: "Close to the top", note: "You are at position 4 to 20 for these. A little work can bring them up. Last 90 days, most seen first.", async show() {
+      const [ks, vols] = await Promise.all([store.keywordReport(site.id, 90), store.volumes(site.id)]), V = new Map(vols.map((v) => [v.id, v])), size = (k) => V.get(k.id)?.volume ?? -1;
+      const list = ks.filter((k) => k.position_now > 3 && k.position_now <= 20).sort((x, y) => size(y) - size(x) || y.impressions - x.impressions);
+      return list.length ? shortTable([{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Times seen", n: 1 }, ...(V.size ? [{ t: "Searches a month", n: 1 }] : [])],
+        list.map((k) => [h("button", { class: "link", type: "button", onclick: guard(() => keywordDialog(k, site)) }, k.keyword), page(k.position_now), h("b", {}, pos(k.position_now)), fmt(k.impressions), ...(V.size ? [V.has(k.id) ? fmt(V.get(k.id).volume) : "–"] : [])]))
+        : h("p", { class: "empty" }, "No keyword is at position 4 to 20 yet."); } },
+    fresh: { name: "New keywords", note: "People already see you for these searches, but you do not track them yet. Last 90 days, most seen first.", async show() {
+      const { ideas } = await store.google({ action: "ideas", site_id: site.id });
+      const add = (keyword) => btn("Track", async (e) => { const b = e.currentTarget; await store.addKeywords(site.id, [keyword]); b.replaceWith(h("span", { class: "pill st-up" }, "Added")); });
+      return ideas.length ? shortTable([{ t: "Keyword" }, { t: "Google page" }, { t: "Position", n: 1 }, { t: "Times seen", n: 1 }, { t: "" }], ideas.map((x) => [x.keyword, page(x.position), h("b", {}, pos(x.position)), fmt(x.impressions), add(x.keyword)]))
+        : h("p", { class: "empty" }, "Every search Google reported for this site is already tracked."); } } };
+  const open = async (key) => {
+    state.good = key; note.textContent = kinds[key].note; wait();
+    tabs.replaceChildren(...Object.entries(kinds).map(([k, x]) => h("button", { type: "button", role: "tab", "aria-selected": String(k === key), onclick: () => { open(k); tabs.querySelector("[aria-selected=true]").focus({ preventScroll: true }); } }, x.name)));
+    let out; try { out = await kinds[key].show(); } catch (e) { out = h("p", { class: "empty" }, "Could not load: " + e.message); }
+    if (state.good === key) box.replaceChildren(out);
+  };
+  open(state.good || "near");
+  return h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Good keywords to work on"), h("div", { class: "noprint" }, btn("Add search volume", () => volumeForm(site)))), tabs, note, box);
 }
 
 // Reads a Google Keyword Planner download: fills in tracked keywords, then offers the rest.
@@ -341,12 +356,12 @@ let run = 0;
 async function render() {
   const me = ++run, [, page, id] = location.hash.split("/");
   if (page === "site" && sites.some((x) => x.id === id)) choose(id);
-  const links = [["", "Overview", "#/"], ["ideas", "Keyword ideas", "#/ideas"], ["calls", "Calls", "#/calls"]];
+  const links = [["", "Overview", "#/"], ["calls", "Calls", "#/calls"]];
   $("nav").replaceChildren(...links.map(([k, t, href]) => h("a", { href, "aria-current": (page === "site" ? "" : page || "") === k ? "page" : null }, t)),
     ...(store.demo ? [] : [h("button", { class: "link", type: "button", style: "margin-left:auto", onclick: guard(async () => { await store.logout(); loginPage(); }) }, "Log out")]));
   hideTip();
   try {
-    const kids = await (page === "ideas" ? ideasPage() : page === "calls" ? callsPage() : sitePage());
+    const kids = await (page === "calls" ? callsPage() : sitePage());
     if (me === run) $("app").replaceChildren(...kids.filter(Boolean));
   } catch (e) { if (me === run) $("app").replaceChildren(h("p", { class: "empty" }, "Could not load: " + e.message)); }
 }
@@ -364,7 +379,7 @@ if (back.code || back.error) history.replaceState(null, "", location.pathname);
 // An expired or already used login link comes back with the error in the address.
 let linkError = new URLSearchParams(location.hash.slice(1)).get("error_description") ? "That login link has expired or was already used. Send a new one." : "";
 if (linkError) history.replaceState(null, "", location.pathname);
-store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js?v=6")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js?v=6")).demoStore();
-addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; state.gpage = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
+store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js?v=7")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js?v=7")).demoStore();
+addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; state.gpage = null; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
 let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });
 start().catch(async (e) => { toast(e.message); if (sites.length === 0) await reload().catch(() => {}); });

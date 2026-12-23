@@ -37,6 +37,8 @@ h1 { font-size:28px; margin:0; line-height:1.2; font-weight:700; letter-spacing:
 .menu { position:relative; } .menu summary { list-style:none; } .menu summary::-webkit-details-marker { display:none; } .menu summary::after { content:" ▾"; }
 .menu > div { position:absolute; right:0; top:calc(100% + 6px); z-index:5; display:grid; min-width:180px; padding:6px; background:var(--surface); border:1px solid var(--axis); border-radius:10px; box-shadow:0 8px 24px rgb(16 42 64/.16); } .menu > div .btn { border:0; text-align:left; }
 .only-print { display:none; }
+.more { text-align:center; margin:14px 0 0; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--grid); margin-bottom:12px; } .tabs button { background:none; border:0; border-bottom:3px solid transparent; padding:8px 14px; color:var(--ink2); cursor:pointer; } .tabs button:hover { color:var(--ink); } .tabs [aria-selected=true] { border-color:var(--series); color:var(--ink); font-weight:650; }
 table { width:100%; border-collapse:collapse; } th { color:var(--ink2); font-size:13px; font-weight:500; text-align:left; white-space:nowrap; }
 th,td { padding:9px 10px; border-bottom:1px solid var(--grid); } tr:last-child td { border-bottom:0; }
 .n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
