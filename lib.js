@@ -20,7 +20,7 @@ export function callPeriod(name, t) {
     case "lastweek": return { from: addDays(w, -7), to: addDays(w, -1), pfrom: addDays(w, -14), pto: addDays(w, -8), vs: "the week before" };
     case "month": return { from: m, to: t, pfrom: monthStart(lm), pto: monthBack(t), vs: "same days last month" };
     case "lastmonth": return { from: monthStart(lm), to: lm, pfrom: monthStart(addDays(monthStart(lm), -1)), pto: addDays(monthStart(lm), -1), vs: "the month before" };
-    default: return { from: addDays(t, -89), to: t, pfrom: addDays(t, -179), pto: addDays(t, -90), vs: "previous 90 days" };
+    default: { const n = +name; return { from: addDays(t, 1 - n), to: t, pfrom: addDays(t, 1 - 2 * n), pto: addDays(t, -n), vs: `previous ${n} days` }; }
   }
 }
 
@@ -72,6 +72,31 @@ export function parseCalls(text, sites) {
   });
   return { rows: [...out.values()], errors };
 }
+
+// Monthly searches as a number. Google rounds them, and may give a range such as "100 – 1K"; then the middle is used.
+export function parseVolume(s) {
+  const n = [...String(s).replace(/,/g, "").matchAll(/(\d+(?:\.\d+)?)\s*([KM])?/gi)].map((m) => m[1] * ({ K: 1e3, M: 1e6 }[m[2]?.toUpperCase()] || 1));
+  return n.length ? Math.round((n[0] + n.at(-1)) / 2) : null;
+}
+// A Google Keyword Planner download, or any list with a keyword column and a volume column.
+export function parseVolumes(text) {
+  const rows = parseTable(text), out = new Map(), col = (r, re) => r.findIndex((c) => re.test(c));
+  const top = rows.findIndex((r) => col(r, /^keywords?$/i) >= 0 && col(r, /volume|monthly searches/i) >= 0);
+  if (top < 0) return [];
+  const k = col(rows[top], /^keywords?$/i), v = col(rows[top], /volume|monthly searches/i), c = col(rows[top], /^competition$/i);
+  for (const r of rows.slice(top + 1)) {
+    const keyword = (r[k] || "").toLowerCase().trim(), volume = parseVolume(r[v] || "");
+    if (keyword && volume != null) out.set(keyword, { keyword, volume, competition: /^(low|medium|high)$/i.test(r[c] || "") ? r[c].toLowerCase() : null });
+  }
+  return [...out.values()].sort((a, b) => b.volume - a.volume);
+}
+// Google downloads its lists as UTF-16; most other files are UTF-8.
+export function decodeText(buffer) {
+  const b = new Uint8Array(buffer), le = b[0] === 0xff && b[1] === 0xfe, be = b[0] === 0xfe && b[1] === 0xff;
+  return new TextDecoder(le ? "utf-16le" : be ? "utf-16be" : "utf-8").decode(b);
+}
+// Google country code from the domain ending, for "see who ranks" links.
+export const domainCountry = (d) => ({ uk: "gb", au: "au", in: "in", ca: "ca", nz: "nz", ie: "ie", ae: "ae" })[d.split(".").pop()] || null;
 
 export const toCsv = (rows) => "\uFEFF" + rows.map((r) => r.map((v) => {
   let s = v == null ? "" : String(v);

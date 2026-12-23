@@ -99,7 +99,15 @@ export function demoStore(now = today()) {
       }
     },
     async deleteCall(id) { calls.splice(calls.findIndex((c) => c.id === id), 1); },
-    async google() { throw new Error("Demo mode: connect Supabase and Search Console first"); },
+    async google(b) {
+      if (b?.action !== "ideas") throw new Error("Demo mode: connect Supabase and Search Console first");
+      const w = keywords.find((k) => k.site_id === b.site_id)?.keyword || "service";
+      return { ideas: ["best", "cheap", "local", "emergency"].map((x, i) => ({ keyword: `${x} ${w}`, clicks: 6 - i, impressions: 400 - i * 90, position: 6.4 + i * 5 })) };
+    },
+    volumes: async (site_id) => keywords.filter((k) => k.site_id === site_id && k.volume != null).map(({ id, volume, competition }) => ({ id, volume, competition })),
+    async saveVolumes(site_id, rows) {
+      for (const r of rows) { const old = keywords.find((k) => k.site_id === site_id && k.keyword === r.keyword); if (old) Object.assign(old, r); else keywords.push({ id: uid(), site_id, ...r }); }
+    },
   };
   return store;
 }

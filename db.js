@@ -19,6 +19,8 @@ export function supabaseStore(url, key) {
     deleteSite: (id) => ok(sb.from("sites").delete().eq("id", id)),
     addKeywords: async (site_id, list) => (await ok(sb.from("keywords")
       .upsert(list.map((keyword) => ({ site_id, keyword })), { onConflict: "site_id,keyword", ignoreDuplicates: true }).select("id"))).length,
+    volumes: (site_id) => ok(sb.from("keywords").select("id, volume, competition").eq("site_id", site_id).not("volume", "is", null)),
+    saveVolumes: (site_id, rows) => ok(sb.from("keywords").upsert(rows.map((r) => ({ site_id, ...r })), { onConflict: "site_id,keyword" })),
     deleteKeyword: (id) => ok(sb.from("keywords").delete().eq("id", id)),
     keywordReport: (p_site, p_days) => ok(sb.rpc("keyword_report", { p_site, p_days })),
     rankOverview: (p_days) => ok(sb.rpc("rank_overview", { p_days })),
