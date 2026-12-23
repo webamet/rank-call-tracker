@@ -32,10 +32,10 @@ export function supabaseStore(url, key) {
     },
     saveCalls: (rows) => ok(sb.from("calls").upsert(rows, { onConflict: "site_id,call_date,source" })),
     deleteCall: (id) => ok(sb.from("calls").delete().eq("id", id)),
-    async sync(site_id, days) {
-      const { data, error } = await sb.functions.invoke("gsc-sync", { body: { site_id, days } });
-      if (error) { const b = await error.context?.json?.().catch(() => null); throw new Error(b?.error || error.message); }
-      return data.rows;
+    async google(body) {
+      const { data, error } = await sb.functions.invoke("gsc-sync", { body });
+      if (error) { const b = await error.context?.json?.().catch(() => null); throw Object.assign(new Error(b?.error || error.message), { code: b?.code }); }
+      return data;
     },
   };
 }

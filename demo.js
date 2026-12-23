@@ -99,7 +99,7 @@ export function demoStore(now = today()) {
       }
     },
     async deleteCall(id) { calls.splice(calls.findIndex((c) => c.id === id), 1); },
-    async sync() { throw new Error("Demo mode: connect Supabase and Search Console first"); },
+    async google() { throw new Error("Demo mode: connect Supabase and Search Console first"); },
   };
   return store;
 }

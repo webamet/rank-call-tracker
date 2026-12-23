@@ -117,6 +117,29 @@ function rankChart(rows, width) {
 }
 const chartWidth = () => Math.max(300, Math.min(1192, innerWidth - 48) - 42);
 
+// ---- Google ----
+const here = () => location.origin + location.pathname;
+async function connectGoogle() { location.href = (await store.google({ action: "connect", redirect: here() })).url; }
+function googleProblem(e) {
+  if (e.code !== "connect" && e.code !== "setup") throw e;
+  dialog("Connect Google", h("p", {}, e.code === "setup" ? "The Google side is not finished yet, so syncing cannot start. " + e.message
+    : "Allow the dashboard to read your Search Console once. After that every site in it, and any site you add later, comes here when you sync."),
+    e.code === "connect" ? h("p", {}, btn("Connect Google", connectGoogle, "main")) : "");
+}
+// Brings in new sites from Search Console, then refreshes every site.
+async function syncAll() {
+  try {
+    toast("Looking for new sites…");
+    const { added } = await store.google({ action: "discover" });
+    sites = await store.sites();
+    let done = 0; const failed = [], queue = [...sites.filter((x) => x.gsc_property)], all = queue.length;
+    const work = async () => { for (let x; (x = queue.shift());) { try { await store.google({ site_id: x.id, days: 14 }); } catch { failed.push(x.name); } toast(`Syncing ${++done} of ${all}…`); } };
+    await Promise.all([work(), work(), work()]);
+    await reload();
+    toast([`${all - failed.length} sites synced`, added.length && `new: ${added.join(", ")}`, failed.length && `failed: ${failed.join(", ")}`].filter(Boolean).join(" · "));
+  } catch (e) { googleProblem(e); }
+}
+
 // ---- pages ----
 const PERIODS = [["week", "This week"], ["lastweek", "Last week"], ["month", "This month"], ["lastmonth", "Last month"], ["90", "Last 90 days"]];
 // Google shows about ten results a page, so position 11.4 is page 2.
@@ -134,7 +157,7 @@ async function overview() {
   if (!sites.length) return [h("div", { class: "empty" }, h("p", {}, "No sites yet. Add your first site to start tracking."), btn("Add site", () => siteForm(), "main"))];
   const by = (a) => new Map(a.map((x) => [x.site_id, x])), R = by(rank), W = by(week), Mo = by(month);
   return [
-    h("div", { class: "head" }, h("h1", {}, "All sites"), btn("Add site", () => siteForm(), "main")),
+    h("div", { class: "head" }, h("h1", {}, "All sites"), h("div", { class: "row noprint" }, btn("Sync all sites", syncAll, "main"), btn("Add site", () => siteForm()))),
     h("div", { class: "stats" },
       stat("Keywords moved up", fmt(total(rank, "up")), "vs 28 days before", "good", "up"), stat("Keywords moved down", fmt(total(rank, "down")), "vs 28 days before", "bad", "down"),
       stat("On Google page 1", fmt(total(rank, "top10")), `of ${fmt(total(rank, "keywords"))} tracked`, "blue", "search"),
@@ -173,7 +196,7 @@ async function sitePage(id) {
   return [
     h("div", { class: "head" }, h("div", {}, h("h1", {}, site.name), h("span", { class: "muted" }, `${site.domain} · Google data to ${L.fmtDate(ks[0]?.data_to)}`)),
       h("div", { class: "row noprint" },
-        btn("Sync now", async () => { toast("Syncing…"); try { toast(`Done: ${fmt(await store.sync(id, site.last_sync_at ? 14 : 180))} rows`); } finally { if (!store.demo) await reload(); } }, "main"),
+        btn("Sync now", async () => { toast("Syncing…"); try { const { rows } = await store.google({ site_id: id, days: 14 }); await reload(); toast(`Synced: ${fmt(rows)} daily positions`); } catch (e) { if (!store.demo && !e.code) await reload(); googleProblem(e); } }, "main"),
         btn("Add keywords", () => keywordForm(site)), btn("Edit site", () => siteForm(site)),
         btn("Export CSV", () => download(`${site.domain}-rankings.csv`, [["Keyword", "Google page", "Position", "Before", "Status", "Clicks", "Impressions"],
           ...ks.map((k) => [k.keyword, gPage(k.position_now) || "Not found", k.position_now?.toFixed(1), k.position_prev?.toFixed(1), STATUS[k.status].replace(/^\W+/, ""), Number(k.clicks), Number(k.impressions)])])),
@@ -301,13 +324,17 @@ async function reload() { sites = await store.sites(); await render(); }
 async function start() {
   if (!store.demo) { const st = await store.session(); if (st !== "ok") return loginPage(st === "notmember"); }
   else $("banner").textContent = "Demo: all sites and numbers here are made up, and changes disappear on refresh.";
+  if (back.code) { const { code, state } = back; back = {}; toast("Connecting Google…"); await store.google({ action: "finish", code, state, redirect: here() }); await reload(); return syncAll(); }
   await reload();
 }
 
+// Google sends the owner back here with a one-time code.
+let back = Object.fromEntries(new URLSearchParams(location.search));
+if (back.code || back.error) history.replaceState(null, "", location.pathname);
 // An expired or already used login link comes back with the error in the address.
 let linkError = new URLSearchParams(location.hash.slice(1)).get("error_description") ? "That login link has expired or was already used. Send a new one." : "";
 if (linkError) history.replaceState(null, "", location.pathname);
-store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js")).demoStore();
+store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js?v=5")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js")).demoStore();
 addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; state.gpage = "all"; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
 let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });
-start().catch((e) => toast(e.message));
+start().catch(async (e) => { toast(e.message); if (sites.length === 0) await reload().catch(() => {}); });
