@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
-import * as L from "./lib.js?v=7";
+import * as L from "./lib.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n).toLocaleString("en-IN");
@@ -165,7 +165,7 @@ const menu = (label, ...items) => h("details", { class: "menu", onclick: (e) => 
 
 async function sitePage() {
   if (!sites.length) return noSites();
-  const site = current(), id = site.id, p = L.callPeriod(state.period, L.today()), before = `vs previous ${state.range} days`;
+  const site = current(), id = site.id, p = L.callPeriod(state.range, L.today()), before = `vs previous ${state.range} days`;
   const [ks, daily, bySite, vols] = await Promise.all([store.keywordReport(id, +state.range), store.callsDaily(p.from, p.to, id), store.callsBySite(p), store.volumes(id)]);
   const V = new Map(vols.map((v) => [v.id, v]));
   const calls = bySite.find((x) => x.site_id === id), count = (f) => fmt(ks.filter(f).length);
@@ -185,7 +185,7 @@ async function sitePage() {
       : h("p", { class: "empty" }, ks.length ? "No keyword matches this filter." : "No keywords yet. Use “Add keywords” above."));
   };
   draw();
-  const label = RANGES.find((r) => r[0] === state.range)[1], pl = PERIODS.find((r) => r[0] === state.period)[1];
+  const label = RANGES.find((r) => r[0] === state.range)[1];
   return [
     h("h1", { class: "only-print" }, site.name),
     h("div", { class: "head" }, h("div", { class: "row noprint" }, picker((v) => { location.hash = "#/site/" + v; }), h("label", { class: "pick" }, h("span", {}, "Period"), select(RANGES, state.range, set("range"), "Period"))),
@@ -199,11 +199,12 @@ async function sitePage() {
     site.last_sync_error && h("p", { class: "card down" }, "Last sync failed: " + site.last_sync_error),
     h("div", { class: "stats" }, stat("Moved up", count((k) => k.status === "up"), before, "good", "up"), stat("Moved down", count((k) => k.status === "down"), before, "bad", "down"),
       stat("On Google page 1", count((k) => gPage(k.position_now) === 1), `of ${fmt(ks.length)} keywords`, "blue", "search"), stat("Clicks", fmt(total(ks, "clicks")), label, "blue", "click"),
-      stat(`Calls, ${pl.toLowerCase()}`, fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`, "call", "call")),
+      stat("Calls", fmt(calls.calls), `${fmt(calls.prev_calls)} ${p.vs}`, "call", "call")),
     h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Keyword rankings, ${label.toLowerCase()}`), h("div", { class: "row noprint" },
       select([["all", "All statuses"], ...Object.entries(STATUS)], state.filter, (v) => { state.filter = v; draw(); }, "Status"),
       h("input", { type: "search", placeholder: "Find keyword", "aria-label": "Find keyword", value: state.search, oninput: (e) => { state.search = e.target.value; draw(); } }))), pages, body),
-    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${pl.toLowerCase()}`), h("div", { class: "row noprint" }, select(PERIODS, state.period, set("period"), "Call period"), btn("Add calls", () => callForm(id)))),
+    h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Calls, ${label.toLowerCase()}`), h("div", { class: "row noprint" }, btn("Add calls", () => callForm(id)))),
+      h("p", { class: "muted" }, `${L.fmtDate(p.from)} – ${L.fmtDate(p.to)}: ${fmt(calls.calls)} calls`),
       callsChart(daily, p.from, p.to, chartWidth())),
     goodKeywords(site)];
 }
@@ -379,7 +380,7 @@ if (back.code || back.error) history.replaceState(null, "", location.pathname);
 // An expired or already used login link comes back with the error in the address.
 let linkError = new URLSearchParams(location.hash.slice(1)).get("error_description") ? "That login link has expired or was already used. Send a new one." : "";
 if (linkError) history.replaceState(null, "", location.pathname);
-store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js?v=7")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js?v=7")).demoStore();
+store = SUPABASE_URL && SUPABASE_KEY ? (await import("./db.js?v=8")).supabaseStore(SUPABASE_URL, SUPABASE_KEY) : (await import("./demo.js?v=8")).demoStore();
 addEventListener("hashchange", () => { state.search = ""; state.filter = "all"; state.gpage = null; $("dlg").close(); if (sites.length || store.demo) { render(); scrollTo(0, 0); } });
 let rz; let lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(() => sites.length && !$("dlg").open && render(), 200); });
 start().catch(async (e) => { toast(e.message); if (sites.length === 0) await reload().catch(() => {}); });
